@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>タイピング練習 with 音声＆太字＆F列対応</title>
+<style>
+    body { font-family: sans-serif; text-align: center; margin: 20px; }
+    #lessonSelect, #fileSelect { margin: 10px; }
+    #word { font-size: 2em; margin: 20px; }
+    #meaning { margin: 10px; color: black; font-size: 1.2em; }
+    #conjugation { margin: 5px; color: #aaaab0; font-size: 1em; }
+    #explanation { margin: 5px; color: #dcdddd; font-size: 1em; }
+    #exampleEn { margin: 10px; color: #333; font-size: 1.1em; }
+    #exampleJa { margin: 5px; color: #aaaab0; font-size: 1em; }
+    #input { 
+        font-size: 1.2em; 
+        padding: 10px; 
+        margin-top: 15px; 
+        width: 80%; 
+        max-width: 400px;
+        border: 2px solid #ccc;
+        border-radius: 8px;
+        /* iPad手書き入力対応 */
+        -webkit-appearance: none;
+        appearance: none;
+        text-transform: none;
+    }
+    #result { margin-top: 20px; font-weight: bold; }
+    #progress { margin: 10px; font-size: 1.1em; color: #333; }
+    button { margin: 5px; padding: 5px 10px; font-size: 1em; }
+    .loading { color: blue; }
+</style>
+</head>
+<body>
+<h1>タイピング練習</h1>
+
+<div id="setup">
+    <h2>CSVファイル選択</h2>
+    <input type="file" id="fileSelect" accept=".csv" multiple>
+    <button onclick="startLesson()">開始</button>
+    <p><small>※複数ファイルを選択すると自動で次に進みます</small></p>
+</div>
+
+<div id="practice" style="display:none;">
+    <div id="progress"></div>
+    <div id="word"></div>
+    <div id="meaning"></div>
+    <div id="conjugation"></div>
+    <div id="exampleEn"></div>
+    <div id="exampleJa"></div>
+    <div id="explanation"></div>
+
+    <input id="input" type="text" oninput="checkInput()" autocomplete="off" placeholder="ここに入力してください" inputmode="text" spellcheck="false">
+
+    <div>
+        <button onclick="previousWord()" id="prevBtn">⇦</button>
+        <button onclick="replayAudio()">🔊 もう一度聞く</button>
+        <button onclick="skipFile()">このファイルをスキップ</button>
+        <button onclick="showAvailableVoices()">🎤 音声一覧</button>
+        <button onclick="nextWord()" id="nextBtn">⇨</button>
+    </div>
+    <div style="margin: 10px;">
+        <label>音程: </label>
+        <button onclick="adjustPitch(-0.1)">🔽</button>
+        <span id="pitchValue">1.2</span>
+        <button onclick="adjustPitch(0.1)">🔼</button>
+        <label style="margin-left: 15px;">速度: </label>
+        <button onclick="adjustRate(-0.1)">🐌</button>
+        <span id="rateValue">0.9</span>
+        <button onclick="adjustRate(0.1)">🐇</button>
+    </div>
+    <div id="result"></div>
+</div>
+
+<script>
+let allFiles = []; 
+let currentFileIndex = 0; 
+let data = []; 
+let index = 0; 
+let currentWord = "";
+// 音声設定
+let voicePitch = 1.2; // 音程
+let voiceRate = 0.9;  // 速度
+
+// **～** を <strong>～</strong> に変換する関数
+function boldify(text) {
+    return text.replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>");
+}
+
+function startLesson() {
+    const fileInput = document.getElementById('fileSelect');
+    if (!fileInput.files.length) {
+        alert('CSVファイルを選択してください');
+        return;
+    }
+    
+    allFiles = Array.from(fileInput.files);
+    currentFileIndex = 0;
+    document.getElementById('setup').style.display = 'none';
+    document.getElementById('practice').style.display = 'block';
+    
+    loadCurrentFile();
+}
+
+function loadCurrentFile() {
+    if (currentFileIndex >= allFiles.length) {
+        document.getElementById('practice').style.display = 'none';
+        document.getElementById('setup').style.display = 'block';
+        alert('お疲れさま！全てのファイルが終わりました！');
+        return;
+    }
+
+    const currentFile = allFiles[currentFileIndex];
+    updateProgress();
+    document.getElementById('result').innerHTML = '<span class="loading">ファイル読み込み中...</span>';
+    
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        const text = e.target.result;
+        const rows = text.split(/\r?\n/).map(r => r.split(','));
+        // A〜F列まで処理
+        data = rows
+            .filter(r => r.length >= 2 && r[0].trim() !== '')
+            .map(r => [
+                boldify(r[0] || ""), // A 用語
+                boldify(r[1] || ""), // B 定義
+                boldify(r[2] || ""), // C 活用
+                boldify(r[3] || ""), // D 例文 (英語)
+                boldify(r[4] || ""), // E 例文の訳
+                boldify(r[5] || "")  // F 説明
+            ]);
+        
+        if (data.length === 0) {
+            document.getElementById('result').innerHTML = 'このファイルは空です。次のファイルに進みます...';
+            setTimeout(() => {
+                currentFileIndex++;
+                loadCurrentFile();
+            }, 1000);
+            return;
+        }
+        
+        index = 0;
+        document.getElementById('result').innerHTML = '';
+        showWord();
+    };
+    
+    reader.onerror = function() {
+        alert('ファイルの読み込みに失敗しました: ' + currentFile.name);
+        currentFileIndex++;
+        loadCurrentFile();
+    };
+    
+    // 文字化け対策：まずUTF-8で試し、だめならShift_JISで試す
+    try {
+        reader.readAsText(currentFile, 'UTF-8');
+    } catch (e) {
+        try {
+            reader.readAsText(currentFile, 'Shift_JIS');
+        } catch (e2) {
+            reader.readAsText(currentFile);
+        }
+    }
+}
+
+function updateProgress() {
+    const progressText = `ファイル ${currentFileIndex + 1}/${allFiles.length}: ${allFiles[currentFileIndex].name}`;
+    if (data.length > 0) {
+        document.getElementById('progress').innerHTML = progressText + ` (${index + 1}/${data.length}問)`;
+    } else {
+        document.getElementById('progress').innerHTML = progressText;
+    }
+}
+
+function showWord() {
+    if (index >= data.length) {
+        document.getElementById('result').innerHTML = `${allFiles[currentFileIndex].name} が完了しました！`;
+        if (currentFileIndex + 1 < allFiles.length) {
+            document.getElementById('result').innerHTML += '<br>3秒後に次のファイルに進みます...';
+            setTimeout(() => {
+                currentFileIndex++;
+                loadCurrentFile();
+            }, 3000);
+        } else {
+            setTimeout(() => {
+                document.getElementById('practice').style.display = 'none';
+                document.getElementById('setup').style.display = 'block';
+                alert('お疲れさま！全てのファイルが終わりました！');
+            }, 2000);
+        }
+        return;
+    }
+
+    document.getElementById('word').innerHTML = data[index][0];
+    document.getElementById('meaning').innerHTML = data[index][1];
+    document.getElementById('conjugation').innerHTML = data[index][2]; // C列（グレー）
+    document.getElementById('exampleEn').innerHTML = data[index][3];   // D列 英語例文
+    document.getElementById('exampleJa').innerHTML = data[index][4];   // E列 日本語訳（グレー）
+    document.getElementById('explanation').innerHTML = data[index][5]; // F列 説明（グレー）
+
+    document.getElementById('input').value = '';
+    
+    // iPad手書き入力のためのフォーカス設定
+    setTimeout(() => {
+        const inputElement = document.getElementById('input');
+        inputElement.focus();
+        // iPad用のキーボード/手書き入力を促す
+        if (navigator.userAgent.includes('iPad') || navigator.userAgent.includes('iPhone')) {
+            inputElement.click();
+        }
+    }, 100);
+    
+    currentWord = data[index][0].replace(/<[^>]*>/g, '');
+    updateProgress();
+    updateNavigationButtons();
+    speakWord(currentWord);
+}
+
+function checkInput() {
+    const input = document.getElementById('input').value;
+    // 大文字小文字を区別しない比較
+    if (input.toLowerCase() === currentWord.toLowerCase()) {
+        index++;
+        showWord();
+    }
+}
+
+function speakWord(text) {
+    // 既存の音声を停止
+    speechSynthesis.cancel();
+    
+    // 音声リストが読み込まれるまで待機
+    if (speechSynthesis.getVoices().length === 0) {
+        speechSynthesis.onvoiceschanged = () => speakWord(text);
+        return;
+    }
+    
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'en-US';
+    utterance.rate = voiceRate;
+    utterance.volume = 1.0;
+    utterance.pitch = voicePitch;
+    
+    // より具体的な音声選択（高品質音声を優先）
+    const voices = speechSynthesis.getVoices();
+    
+    // 高品質音声を優先して選択
+    const preferredVoices = [
+        // iPad特有の高品質音声
+        voices.find(v => v.name.includes('Samantha (Premium)')),
+        voices.find(v => v.name.includes('Alex (Premium)')),
+        voices.find(v => v.name.includes('Victoria (Premium)')),
+        // 通常の音声
+        voices.find(v => v.name === 'Samantha'),
+        voices.find(v => v.name === 'Alex'),
+        voices.find(v => v.name === 'Victoria'),
+        voices.find(v => v.name === 'Karen'),
+        voices.find(v => v.name === 'Susan'),
+        // より広範囲な検索
+        voices.find(v => v.lang === 'en-US' && !v.localService),
+        voices.find(v => v.lang === 'en-US'),
+        voices.find(v => v.lang.startsWith('en'))
+    ];
+    
+    const selectedVoice = preferredVoices.find(v => v);
+    if (selectedVoice) {
+        utterance.voice = selectedVoice;
+    }
+    
+    // A列の読み上げ完了後にD列も読み上げ
+    utterance.onend = function() {
+        const exampleText = data[index][3].replace(/<[^>]*>/g, ''); // D列からHTMLタグを除去
+        if (exampleText.trim()) {
+            setTimeout(() => {
+                const exampleUtterance = new SpeechSynthesisUtterance(exampleText);
+                exampleUtterance.lang = 'en-US';
+                exampleUtterance.rate = voiceRate;
+                exampleUtterance.volume = 1.0;
+                exampleUtterance.pitch = voicePitch;
+                
+                if (selectedVoice) {
+                    exampleUtterance.voice = selectedVoice;
+                }
+                
+                speechSynthesis.speak(exampleUtterance);
+            }, 800); // 0.8秒の間を置く
+        }
+    };
+    
+    speechSynthesis.speak(utterance);
+}
+
+function replayAudio() {
+    if (currentWord) {
+        speakWord(currentWord);
+    }
+}
+
+function skipFile() {
+    if (confirm('このファイルをスキップして次のファイルに進みますか？')) {
+        currentFileIndex++;
+        loadCurrentFile();
+    }
+}
+
+function previousWord() {
+    if (index > 0) {
+        index--;
+        showWord();
+    }
+}
+
+function nextWord() {
+    if (index < data.length - 1) {
+        index++;
+        showWord();
+    }
+}
+
+function updateNavigationButtons() {
+    document.getElementById('prevBtn').disabled = (index === 0);
+    document.getElementById('nextBtn').disabled = (index === data.length - 1);
+}
+
+function adjustPitch(change) {
+    voicePitch = Math.max(0.1, Math.min(2.0, voicePitch + change));
+    document.getElementById('pitchValue').textContent = voicePitch.toFixed(1);
+    if (currentWord) speakWord(currentWord); // 即座に確認
+}
+
+function adjustRate(change) {
+    voiceRate = Math.max(0.1, Math.min(2.0, voiceRate + change));
+    document.getElementById('rateValue').textContent = voiceRate.toFixed(1);
+    if (currentWord) speakWord(currentWord); // 即座に確認
+}
+
+function showAvailableVoices() {
+    const voices = speechSynthesis.getVoices();
+    const englishVoices = voices.filter(v => v.lang.startsWith('en'));
+    let message = '利用可能な英語音声:\n\n';
+    
+    englishVoices.forEach((voice, index) => {
+        message += `${index + 1}. ${voice.name}\n`;
+        message += `   言語: ${voice.lang}\n`;
+        message += `   ローカル: ${voice.localService ? 'はい' : 'いいえ'}\n\n`;
+    });
+    
+    alert(message);
+}
+</script>
+</body>
+</html>
